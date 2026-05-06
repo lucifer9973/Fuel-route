@@ -1,52 +1,98 @@
 # Fuel Route API
 
-Simple Django + DRF service that computes an OpenRouteService route and recommends cost-effective fuel stops.
+This repository provides a small Django + DRF service that:
 
-Prereqs:
+- Computes driving routes using OpenRouteService (ORS).
+- Recommends fuel stops along the route to minimize fuel cost given vehicle constraints.
+
+Overview
+--------
+The main HTTP endpoint is `POST /api/route/` which accepts JSON `{ "start": <address|lat,lon>, "end": <address|lat,lon> }` and returns a JSON response that includes:
+
+- `distance_miles` — total route distance in miles
+- `fuel_stops` — list of planned stops (city, state, price, gallons, cost, lat/lon, route_coord)
+- `total_cost` — sum of all stop costs
+- `route_polyline` — encoded geometry
+- `route_preview` — first 20 route points for quick rendering
+
+Quickstart
+----------
+Requirements:
+
 - Python 3.10+
-- pip install -r requirements.txt
-- Set environment variable `ORS_API_KEY` with your OpenRouteService API key.
-
-Run (development):
+- Install dependencies:
 
 ```bash
+python -m pip install -r requirements.txt
+```
+
+Run locally:
+
+```bash
+# from project root
 python manage.py migrate
 python manage.py runserver
 ```
 
-Endpoint:
-- POST /api/route/ with JSON {"start": "New York, NY", "end": "Los Angeles, CA"}
+Environment:
 
-Notes:
-- Uses OpenRouteService geocode and directions (up to 3 API calls: 2 geocodes + 1 route).
-- Fuel dataset is loaded from the provided `fuel-prices-for-be-assessment.csv` in the workspace (cached in memory).
-- Greedy optimization selects cheapest station within next 500 miles and within 20 miles lateral radius.
+- Set your ORS API key:
 
-Fuel Data Source:
+```powershell
+$env:ORS_API_KEY = 'your_openrouteservice_key'
+```
 
-- The fuel prices are sourced from the provided dataset `fuel-prices-for-be-assessment.csv` (placed in the workspace root or `data/` folder). The service loads this file into memory at startup for efficient lookup. The code expects columns named `latitude`, `longitude`, and `price` (falls back to `lat`/`lon` if needed).
+Usage example (PowerShell):
 
-How the file is used:
+```powershell
+$body = @{ start = 'New York, NY'; end = 'Los Angeles, CA' } | ConvertTo-Json
+$res = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/route/' -Method Post -ContentType 'application/json' -Body $body
+$res | ConvertTo-Json -Depth 6
+```
 
-- `FuelService` looks for `c:\Users\Shobhit Raj\Documents\Projects\Django\fuel-prices-for-be-assessment.csv` first, then `data/fuel-prices-for-be-assessment.csv`, then `data/fuel_data.csv` as a fallback. If the CSV provides `latitude`/`longitude` and `price` fields those are used directly.
+Sample formatted output (PowerShell table):
 
-- If latitude/longitude are not present, the loader aggregates prices at the city level (one record per `City,State`) and stores prices in memory. Coordinates for cities are approximated using a built-in `CITY_COORDS` map for major cities. Additional city coordinates are resolved lazily and cached in memory only when needed during route processing to avoid mass geocoding.
+```powershell
+$res | Select-Object distance_miles,total_cost
+$res.fuel_stops | Select-Object city,state,distance_from_start,gallons,price,cost,@{Name='route_lat';Expression={$_.route_coord.lat}},@{Name='route_lng';Expression={$_.route_coord.lng}} | Format-Table -AutoSize
+```
 
-Optimization explanation:
+Files to inspect
+----------------
+- `api/views/route_view.py` — orchestration of geocode, route, and optimizer (see `post()` method).
+- `api/services/routing_service.py` — ORS geocode + routing wrapper and local cache.
+- `api/services/fuel_service.py` — CSV loader, city aggregation, and city-coordinate mapping.
+- `api/services/optimization_service.py` — optimizer logic, scoring, and stop selection.
+- `api/utils/polyline_decoder.py` and `api/utils/distance_utils.py` — geometry and haversine math utilities.
+- `api/tests/test_optimization_service.py` — unit tests for the optimizer.
 
-- **Greedy strategy**: At each step the algorithm selects the cheapest fuel station that is reachable within the vehicle's maximum range (500 miles) and within the lateral radius along the route. It purchases the gallons needed to reach that station. This minimizes cost locally and performs well for constraint-based route planning where purchase quantity and station prices are the main objective.
+Fuel data
+---------
+Place your CSV in `data/` or keep it at the workspace path `fuel-prices-for-be-assessment.csv`. If the CSV contains `latitude`, `longitude` and `price` columns, those are used directly. Otherwise the loader aggregates at the city/state level and uses an internal `CITY_COORDS` map for common cities.
 
-Performance optimizations:
+Design notes
+------------
+- Vehicle model: default `10 mpg`, `50 gallon` tank, `500 mile` nominal range with a 20% buffer.
+- The optimizer avoids mass geocoding — stations without coordinates are skipped unless a city coordinate can be resolved from the map or cache.
+- Warnings (e.g., unreachable destination) are returned at the top-level `warning` field rather than in the `fuel_stops` array.
 
-- **One routing API call**: If the client provides coordinates (or if addresses are cached), only the directions API is called. Geocoding is avoided or cached to minimize external calls.
-- **Lazy cached geocoding (no mass lookups)**: Station coordinates are approximated at the city level. A small set of common city coordinates is included; additional city coordinates are resolved lazily and cached in memory only when needed during route processing. This avoids thousands of upfront geocode requests.
-- **In-memory fuel dataset**: The CSV is loaded once and cached in `FuelService` for O(1) repeated lookups.
-- **Efficient math**: Distance calculations use the haversine formula; no heavy spatial libraries required.
-- **No repeated external calls**: Only minimal ORS usage; all station matching and optimization are local computations.
+Testing
+-------
+Run unit tests (from project root):
 
-Design Decisions:
+```bash
+python -m unittest discover -s api/tests -p 'test_*.py' -v
+```
 
-- Fuel data is aggregated at the city level for efficiency and to avoid heavy external lookups.
-- Coordinates are approximated using a predefined `CITY_COORDS` map for major cities. Additional city coordinates can be resolved lazily (disabled by default) and cached in memory when explicitly enabled.
-- To ensure fast response times and minimal external API usage, lazy geocoding is disabled by default; the optimizer only considers stations with known coordinates. This keeps the API deterministic and avoids rate-limit/timeouts during demos.
-- Stations are processed deterministically (sorted by `state`, then `city`) to produce repeatable results.
+There is also a small demo script (`scripts/optimizer_demo.py`) that runs three canned scenarios and prints human-readable output.
+
+Contributing & Next Steps
+-------------------------
+- Add more unit/integration tests for edge cases and CSV variations.
+- Parameterize optimizer settings (tank capacity, buffer, lateral radius) via Django settings or request params.
+- Add logging/metrics in `OptimizationService` for candidate counts and skip reasons.
+
+License
+-------
+This project is provided as-is for demonstration and assessment purposes. No license file included — add one if you want to publish.
+
