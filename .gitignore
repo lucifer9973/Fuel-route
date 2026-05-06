@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+db.sqlite3
+data/geocode_cache.json
+.DS_Store
+.pytest_cache/
+.mypy_cache/
+scripts/__pycache__/
